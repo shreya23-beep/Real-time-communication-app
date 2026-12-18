@@ -79,11 +79,34 @@ function RemoteVideo({ stream, name }) {
   );
 }
 
+const AUTH_TOKEN_KEY = 'connecthub_token';
+
 function App() {
   const [initialUrlCode] = useState(() => {
     if (typeof window === 'undefined') return '';
     return normalizeHubCode(new URLSearchParams(window.location.search).get('code'));
   });
+  const [authToken, setAuthToken] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem(AUTH_TOKEN_KEY) || '';
+  });
+  const [authUser, setAuthUser] = useState(null);
+  const [authChecking, setAuthChecking] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(localStorage.getItem(AUTH_TOKEN_KEY));
+  });
+  const [authMode, setAuthMode] = useState('login');
+  const [authName, setAuthName] = useState('');
+  const [authUsername, setAuthUsername] = useState('');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authIdentifier, setAuthIdentifier] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authConfirmPassword, setAuthConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authError, setAuthError] = useState('');
+  const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [authSlowHint, setAuthSlowHint] = useState(false);
+
   const [joinMode, setJoinMode] = useState(() => (initialUrlCode ? 'join' : 'create'));
   const [createCode, setCreateCode] = useState(() => generateHubCode());
   const [joinCodeInput, setJoinCodeInput] = useState(() => initialUrlCode);
@@ -92,7 +115,7 @@ function App() {
   const [joinError, setJoinError] = useState('');
   const [copiedState, setCopiedState] = useState(null);
   const [joined, setJoined] = useState(false);
-  const [status, setStatus] = useState('Ready to connect');
+  const [status, setStatus] = useState('Sign in to connect');
   const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
   const [isAppInstalled, setIsAppInstalled] = useState(() => {
     if (typeof window === 'undefined') return false;
@@ -109,10 +132,7 @@ function App() {
   const copyTimerRef = useRef(null);
   const feedbackTimerRef = useRef(null);
 
-  // Direct Calling & Decline State
-  const [showInviteModal, setShowInviteModal] = useState(false);
-  const [inviteeName, setInviteeName] = useState('');
-  const [incomingCall, setIncomingCall] = useState(null);
+  // Feedback Toast State
   const [feedbackNotice, setFeedbackNotice] = useState('');
 
   // Chat State
@@ -140,6 +160,9 @@ function App() {
 
   // Peer & Media State
   const [peers, setPeers] = useState([]);
+  const [callParticipantIds, setCallParticipantIds] = useState([]);
+  const callParticipantCount = Math.max(peers.length, callParticipantIds.length);
+  const isInCall = callParticipantCount > 0;
   const socketRef = useRef(null);
   const peersRef = useRef({});
   const localStreamRef = useRef(null);
@@ -155,9 +178,61 @@ function App() {
     }
   }, [joined, isScreenSharing]);
 
+  // Verify saved login session on startup
   useEffect(() => {
+    if (!authToken || authUser) {
+      return;
+    }
+
+    let cancelled = false;
+    const slowTimer = setTimeout(() => {
+      if (!cancelled) setAuthSlowHint(true);
+    }, 3500);
+
+    fetch(`${SERVER_URL}/api/auth/me`, {
+      headers: { Authorization: `Bearer ${authToken}` },
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Session expired');
+        }
+        return res.json();
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setAuthUser(data.user);
+        setUsername(data.user.name);
+        setStatus('Connecting...');
+      })
+      .catch(() => {
+        if (cancelled) return;
+        localStorage.removeItem(AUTH_TOKEN_KEY);
+        setAuthToken('');
+        setAuthUser(null);
+        setStatus('Sign in to connect');
+      })
+      .finally(() => {
+        clearTimeout(slowTimer);
+        if (!cancelled) {
+          setAuthSlowHint(false);
+          setAuthChecking(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      clearTimeout(slowTimer);
+    };
+  }, [authToken, authUser]);
+
+  useEffect(() => {
+    if (!authUser || !authToken) {
+      return undefined;
+    }
+
     const socket = io(SERVER_URL, {
       transports: ['websocket', 'polling'],
+      auth: { token: authToken },
     });
     socketRef.current = socket;
 
@@ -176,24 +251,8 @@ function App() {
       }
     });
 
-    // Incoming Call Invite
-    socket.on('incoming-call-invite', ({ callerSocketId, fromUser, roomId: callRoom }) => {
-      setIncomingCall({ callerSocketId, fromUser, roomId: callRoom });
-    });
-
-    // Call Declined Handler
-    socket.on('call-declined', ({ declinerName }) => {
-      setFeedbackNotice(`🚫 ${declinerName || 'Friend'} declined the call.`);
-      setTimeout(() => setFeedbackNotice(''), 4500);
-    });
-
-    socket.on('invite-status', ({ success, message }) => {
-      setFeedbackNotice(message);
-      setTimeout(() => setFeedbackNotice(''), 4000);
-      if (success) setShowInviteModal(false);
-    });
-
     socket.on('all-users', async (users) => {
+      setCallParticipantIds(users.map((u) => u.socketId));
       for (const user of users) {
         const pc = createPeerConnection(user.socketId, user.username);
         peersRef.current[user.socketId] = { pc, name: user.username };
@@ -215,7 +274,10 @@ function App() {
       }
     });
 
-    socket.on('user-joined', ({ username: peerName }) => {
+    socket.on('user-joined', ({ socketId, username: peerName }) => {
+      if (socketId) {
+        setCallParticipantIds((prev) => (prev.includes(socketId) ? prev : [...prev, socketId]));
+      }
       setStatus(`${peerName} joined the lounge 🌸`);
     });
 
@@ -259,11 +321,15 @@ function App() {
         delete peersRef.current[socketId];
       }
       setPeers((prev) => prev.filter((p) => p.peerId !== socketId));
+      setCallParticipantIds((prev) => prev.filter((id) => id !== socketId));
       setStatus('A participant left');
     });
 
-    return () => socket.disconnect();
-  }, []);
+    return () => {
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [authUser, authToken]);
 
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -417,9 +483,140 @@ function App() {
     }
   };
 
+  const handleSwitchAuthMode = (mode) => {
+    setAuthMode(mode);
+    setAuthError('');
+    setShowPassword(false);
+  };
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
+    setAuthError('');
+
+    let endpoint = '/api/auth/login';
+    let body = {};
+
+    if (authMode === 'login') {
+      const cleanId = authIdentifier.trim();
+      if (!cleanId || !authPassword) {
+        setAuthError('Please enter your email/username and password.');
+        return;
+      }
+      body = { identifier: cleanId, password: authPassword };
+    } else {
+      const cleanName = authName.trim();
+      const cleanUsername = authUsername.trim().toLowerCase();
+      const cleanEmail = authEmail.trim().toLowerCase();
+
+      if (cleanName.length < 2) {
+        setAuthError('Please enter a display name (at least 2 characters).');
+        return;
+      }
+      if (!/^[a-z0-9._-]{3,24}$/.test(cleanUsername)) {
+        setAuthError('Username must be 3–24 characters (letters, numbers, ".", "_", "-").');
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        setAuthError('Please enter a valid email address.');
+        return;
+      }
+      if (authPassword.length < 6) {
+        setAuthError('Password must be at least 6 characters long.');
+        return;
+      }
+      if (authPassword !== authConfirmPassword) {
+        setAuthError('Passwords do not match.');
+        return;
+      }
+      endpoint = '/api/auth/register';
+      body = { name: cleanName, username: cleanUsername, email: cleanEmail, password: authPassword };
+    }
+
+    setAuthSubmitting(true);
+    setAuthSlowHint(false);
+    const slowTimer = setTimeout(() => setAuthSlowHint(true), 3500);
+
+    try {
+      const res = await fetch(`${SERVER_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuthError(data.error || 'Authentication failed. Please try again.');
+        return;
+      }
+
+      localStorage.setItem(AUTH_TOKEN_KEY, data.token);
+      setAuthToken(data.token);
+      setAuthUser(data.user);
+      setUsername(data.user.name);
+      setAuthPassword('');
+      setAuthConfirmPassword('');
+      setStatus('Connecting...');
+      showFeedback(
+        authMode === 'login'
+          ? `Welcome back, ${data.user.name}! 🌸`
+          : `Account created! Welcome, ${data.user.name}! 🌸`
+      );
+    } catch {
+      setAuthError('Could not reach the server. Please check your connection and try again.');
+    } finally {
+      clearTimeout(slowTimer);
+      setAuthSlowHint(false);
+      setAuthSubmitting(false);
+    }
+  };
+
+  const handleLogout = () => {
+    Object.values(peersRef.current).forEach(({ pc }) => pc.close());
+    peersRef.current = {};
+    setPeers([]);
+    setCallParticipantIds([]);
+
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => t.stop());
+      localStreamRef.current = null;
+    }
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+
+    localStorage.removeItem(AUTH_TOKEN_KEY);
+    setAuthToken('');
+    setAuthUser(null);
+    setJoined(false);
+    setMessages([]);
+    setInputText('');
+    setUnreadCount(0);
+    setMobileTab('chat');
+    setIsVideoEnabled(false);
+    setIsAudioEnabled(true);
+    setIsScreenSharing(false);
+    setUsername('');
+    setAuthMode('login');
+    setAuthName('');
+    setAuthUsername('');
+    setAuthEmail('');
+    setAuthIdentifier('');
+    setAuthPassword('');
+    setAuthConfirmPassword('');
+    setShowPassword(false);
+    setAuthError('');
+    setJoinError('');
+    setStatus('Sign in to connect');
+    showFeedback('Signed out safely. See you soon! 🌸');
+  };
+
   const handleJoin = async (e) => {
     if (e) e.preventDefault();
-    const cleanName = username.trim();
+    const cleanName = (authUser?.name || username).trim();
     const targetCode = normalizeHubCode(joinMode === 'create' ? createCode : joinCodeInput);
 
     if (!cleanName) {
@@ -437,44 +634,9 @@ function App() {
     syncUrlWithCode(targetCode);
 
     await initMediaWithCameraOff();
-    socketRef.current.emit('register-user', cleanName);
-    socketRef.current.emit('join-room', { roomId: targetCode, username: cleanName });
+    socketRef.current?.emit('register-user', cleanName);
+    socketRef.current?.emit('join-room', { roomId: targetCode, username: cleanName });
     setJoined(true);
-  };
-
-  const handleSendDirectInvite = (e) => {
-    e.preventDefault();
-    if (!inviteeName.trim()) return;
-
-    socketRef.current.emit('direct-invite', {
-      targetUsername: inviteeName.trim(),
-      fromUser: username,
-      roomId,
-    });
-    setInviteeName('');
-  };
-
-  const handleAcceptIncomingCall = async () => {
-    const targetRoom = normalizeHubCode(incomingCall.roomId);
-    setRoomId(targetRoom);
-    syncUrlWithCode(targetRoom);
-    setIncomingCall(null);
-
-    if (!localStreamRef.current) {
-      await initMediaWithCameraOff();
-    }
-    socketRef.current.emit('join-room', { roomId: targetRoom, username });
-    setJoined(true);
-  };
-
-  const handleDeclineIncomingCall = () => {
-    if (incomingCall) {
-      socketRef.current.emit('decline-call', {
-        callerSocketId: incomingCall.callerSocketId,
-        declinerName: username || 'Friend',
-      });
-      setIncomingCall(null);
-    }
   };
 
   // Toggle Camera On/Off
@@ -592,6 +754,7 @@ function App() {
       setMessages((prev) => [...prev, message]);
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   return (
@@ -832,6 +995,11 @@ function App() {
           box-shadow: 0 6px 18px rgba(244, 114, 182, 0.35);
         }
 
+        .aesthetic-btn:disabled {
+          opacity: 0.7;
+          cursor: not-allowed;
+        }
+
         .workspace-grid {
           display: flex;
           flex: 1;
@@ -959,6 +1127,54 @@ function App() {
           justify-content: center;
         }
 
+        .attach-btn.disabled {
+          opacity: 0.4;
+          cursor: not-allowed;
+          pointer-events: none;
+        }
+
+        .chat-composer input[type="text"]:disabled {
+          background: #f1f5f9;
+          color: #94a3b8;
+          cursor: not-allowed;
+        }
+
+        .send-pill-btn:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+
+        .chat-lock-banner {
+          background: #fdf2f8;
+          border-top: 1.5px solid rgba(244, 114, 182, 0.25);
+          color: #be185d;
+          padding: 8px 14px;
+          font-size: 0.78rem;
+          font-weight: 600;
+          text-align: center;
+          flex-shrink: 0;
+        }
+
+        .call-status-pill {
+          font-size: 0.74rem;
+          font-weight: 700;
+          padding: 4px 10px;
+          border-radius: 9999px;
+          white-space: nowrap;
+        }
+
+        .call-status-pill.live {
+          background: #ecfdf5;
+          color: #059669;
+          border: 1px solid #a7f3d0;
+        }
+
+        .call-status-pill.waiting {
+          background: #fdf2f8;
+          color: #be185d;
+          border: 1px solid #fbcfe8;
+        }
+
         .send-pill-btn {
           background: linear-gradient(135deg, #f472b6 0%, #c084fc 100%);
           color: #fff;
@@ -989,7 +1205,7 @@ function App() {
 
         .video-action-bar {
           display: flex;
-          justify-content: space-between;
+          justify-content: flex-end;
           align-items: center;
           margin-bottom: 12px;
           flex-wrap: wrap;
@@ -1384,6 +1600,65 @@ function App() {
           opacity: 0.95;
         }
 
+        .password-field {
+          position: relative;
+          display: flex;
+          align-items: center;
+        }
+
+        .password-field .aesthetic-input {
+          width: 100%;
+          padding-right: 46px;
+        }
+
+        .password-toggle-btn {
+          position: absolute;
+          right: 10px;
+          border: none;
+          background: transparent;
+          cursor: pointer;
+          font-size: 1rem;
+          padding: 4px 6px;
+          color: #7c3aed;
+          line-height: 1;
+        }
+
+        .signed-in-chip {
+          background: #faf5ff;
+          border: 1.5px solid #e9d5ff;
+          color: #6b21a8;
+          padding: 9px 14px;
+          border-radius: 14px;
+          font-size: 0.86rem;
+          font-weight: 600;
+        }
+
+        .logout-btn {
+          border: 1.5px solid rgba(168, 85, 247, 0.35);
+          background: #ffffff;
+          color: #7e22ce;
+          padding: 5px 12px;
+          border-radius: 9999px;
+          font-size: 0.78rem;
+          font-weight: 700;
+          cursor: pointer;
+          font-family: inherit;
+          white-space: nowrap;
+          transition: all 0.15s ease;
+        }
+
+        .logout-btn:hover {
+          background: #faf5ff;
+          border-color: #a855f7;
+        }
+
+        .auth-note {
+          font-size: 0.8rem;
+          color: #7c3aed;
+          font-weight: 500;
+          margin-top: -6px;
+        }
+
         .mobile-view-tabs {
           display: none;
         }
@@ -1445,6 +1720,11 @@ function App() {
             padding: 4px 10px;
             font-size: 0.72rem;
             white-space: nowrap;
+            order: 1;
+          }
+          .logout-btn {
+            padding: 4px 10px;
+            font-size: 0.72rem;
             order: 1;
           }
           .install-app-btn {
@@ -1603,73 +1883,6 @@ function App() {
 
       <div className="floral-backdrop" />
 
-      {incomingCall && (
-        <div className="incoming-call-toast">
-          <span className="call-toast-text">
-            📞 <b>{incomingCall.fromUser}</b> is calling you to room <b>"{incomingCall.roomId}"</b>!
-          </span>
-          <button className="accept-btn" onClick={handleAcceptIncomingCall}>
-            Accept 🌺
-          </button>
-          <button className="decline-btn" onClick={handleDeclineIncomingCall}>
-            Decline ❌
-          </button>
-        </div>
-      )}
-
-      {showInviteModal && (
-        <div className="modal-overlay" onClick={() => setShowInviteModal(false)}>
-          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h4>🔗 Invite Friends</h4>
-            <div className="modal-share-box">
-              <span style={{ fontSize: '0.8rem', color: '#6b21a8', fontWeight: 600 }}>
-                Share this hub code
-              </span>
-              <span className="empty-code-display">{roomId}</span>
-              <div className="share-btn-row">
-                <button
-                  type="button"
-                  className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
-                  onClick={() => handleCopyCode(roomId)}
-                >
-                  {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
-                </button>
-                <button
-                  type="button"
-                  className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
-                  onClick={() => handleCopyShareLink(roomId)}
-                >
-                  {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Link'}
-                </button>
-              </div>
-            </div>
-
-            <div className="modal-divider">or ring directly</div>
-
-            <p style={{ fontSize: '0.82rem', color: '#64748b' }}>
-              Enter their username to call them into <b>#{roomId}</b>.
-            </p>
-            <form onSubmit={handleSendDirectInvite} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <input
-                type="text"
-                placeholder="Friend's username (e.g. Anya)"
-                value={inviteeName}
-                onChange={(e) => setInviteeName(e.target.value)}
-                autoFocus
-              />
-              <div className="modal-actions">
-                <button type="submit" className="ring-btn">
-                  Ring Now 🌸
-                </button>
-                <button type="button" className="cancel-btn" onClick={() => setShowInviteModal(false)}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
       {showIosInstallTip && (
         <div className="modal-overlay" onClick={() => setShowIosInstallTip(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
@@ -1717,10 +1930,194 @@ function App() {
               </div>
             )}
             <span className="aesthetic-badge">{status}</span>
+            {authUser && (
+              <button type="button" className="logout-btn" onClick={handleLogout}>
+                Log out
+              </button>
+            )}
           </div>
         </header>
 
-        {!joined ? (
+        {authChecking ? (
+          <div className="join-wrapper">
+            <h3>🌸 ConnectHub</h3>
+            <p style={{ fontSize: '0.9rem', color: '#6b5b7b' }}>Checking your session...</p>
+            {authSlowHint && (
+              <p className="auth-note">Waking up the server, hang tight...</p>
+            )}
+          </div>
+        ) : !authUser ? (
+          <form className="join-wrapper" onSubmit={handleAuthSubmit}>
+            <img
+              src="https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=800&q=80"
+              alt="Friends Moments"
+              className="friends-header-photo"
+            />
+            <h3>{authMode === 'login' ? 'Welcome Back' : 'Create Account'}</h3>
+            <p>
+              {authMode === 'login'
+                ? '🌸 Sign in to chat, share media & video call with friends'
+                : '🌸 Join ConnectHub to create or join private lounges'}
+            </p>
+
+            {initialUrlCode && (
+              <div className="invite-pill-banner">
+                💌 Sign in to join hub <b>{initialUrlCode}</b>
+              </div>
+            )}
+
+            <div className="join-mode-tabs" role="tablist" aria-label="Authentication options">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'login'}
+                className={`join-mode-tab ${authMode === 'login' ? 'active' : ''}`}
+                onClick={() => handleSwitchAuthMode('login')}
+              >
+                🔑 Sign In
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={authMode === 'register'}
+                className={`join-mode-tab ${authMode === 'register' ? 'active' : ''}`}
+                onClick={() => handleSwitchAuthMode('register')}
+              >
+                ✨ Sign Up
+              </button>
+            </div>
+
+            {authMode === 'login' ? (
+              <>
+                <input
+                  type="text"
+                  className="aesthetic-input"
+                  placeholder="Email or Username"
+                  autoComplete="username"
+                  value={authIdentifier}
+                  onChange={(e) => {
+                    setAuthIdentifier(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+                <div className="password-field">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    className="aesthetic-input"
+                    placeholder="Password"
+                    autoComplete="current-password"
+                    value={authPassword}
+                    onChange={(e) => {
+                      setAuthPassword(e.target.value);
+                      if (authError) setAuthError('');
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? '🙈' : '👁️'}
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <input
+                  type="text"
+                  className="aesthetic-input"
+                  placeholder="Display Name (e.g. Shreya)"
+                  autoComplete="name"
+                  value={authName}
+                  onChange={(e) => {
+                    setAuthName(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+                <input
+                  type="text"
+                  className="aesthetic-input"
+                  placeholder="Username (e.g. shreya_s)"
+                  autoComplete="username"
+                  value={authUsername}
+                  onChange={(e) => {
+                    setAuthUsername(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+                <input
+                  type="email"
+                  className="aesthetic-input"
+                  placeholder="Email (e.g. shreya@example.com)"
+                  autoComplete="email"
+                  value={authEmail}
+                  onChange={(e) => {
+                    setAuthEmail(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+                <div className="password-field">
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    className="aesthetic-input"
+                    placeholder="Password (min 6 characters)"
+                    autoComplete="new-password"
+                    value={authPassword}
+                    onChange={(e) => {
+                      setAuthPassword(e.target.value);
+                      if (authError) setAuthError('');
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="password-toggle-btn"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  >
+                    {showPassword ? '🙈' : '👁️'}
+                  </button>
+                </div>
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  className="aesthetic-input"
+                  placeholder="Confirm Password"
+                  autoComplete="new-password"
+                  value={authConfirmPassword}
+                  onChange={(e) => {
+                    setAuthConfirmPassword(e.target.value);
+                    if (authError) setAuthError('');
+                  }}
+                />
+              </>
+            )}
+
+            {authSlowHint && (
+              <p className="auth-note">Waking up the server, please wait a moment...</p>
+            )}
+            {authError && <p className="join-error-text">{authError}</p>}
+
+            <button type="submit" className="aesthetic-btn" disabled={authSubmitting}>
+              {authSubmitting
+                ? authMode === 'login'
+                  ? 'Signing in...'
+                  : 'Creating account...'
+                : authMode === 'login'
+                ? 'Sign In 🌺'
+                : 'Create Account 🌺'}
+            </button>
+
+            <button
+              type="button"
+              className="subtle-link-btn"
+              onClick={() => handleSwitchAuthMode(authMode === 'login' ? 'register' : 'login')}
+            >
+              {authMode === 'login'
+                ? 'New here? Create an account'
+                : 'Already have an account? Sign in'}
+            </button>
+          </form>
+        ) : !joined ? (
           <form className="join-wrapper" onSubmit={handleJoin}>
             <img
               src="https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=800&q=80"
@@ -1729,6 +2126,10 @@ function App() {
             />
             <h3>Join Friends Lounge</h3>
             <p>🌸 Create a hub code to share, or join using a friend's code</p>
+
+            <div className="signed-in-chip">
+              👋 Signed in as <b>{authUser.name}</b> (@{authUser.username})
+            </div>
 
             <div className="join-mode-tabs" role="tablist" aria-label="Join options">
               <button
@@ -1756,17 +2157,6 @@ function App() {
                 💌 You were invited to join hub <b>{initialUrlCode}</b>
               </div>
             )}
-
-            <input
-              type="text"
-              className="aesthetic-input"
-              placeholder="Your Name (e.g. Shreya)"
-              value={username}
-              onChange={(e) => {
-                setUsername(e.target.value);
-                if (joinError) setJoinError('');
-              }}
-            />
 
             {joinMode === 'create' ? (
               <div className="hub-code-section">
@@ -1842,7 +2232,7 @@ function App() {
                 onClick={() => handleSelectMobileTab('video')}
               >
                 📹 Video
-                <span className="tab-count-pill">{peers.length + 1}</span>
+                <span className="tab-count-pill">{callParticipantCount + 1}</span>
               </button>
             </div>
 
@@ -1852,7 +2242,7 @@ function App() {
                 <div className="chat-top-header">
                   <h4>💬 #{roomId}</h4>
                   <span style={{ fontSize: '0.82rem', color: '#a855f7', fontWeight: 600 }}>
-                    You: <b>{username}</b>
+                    {isInCall ? `🟢 ${callParticipantCount + 1} in room` : <>You: <b>{username}</b></>}
                   </span>
                 </div>
 
@@ -1923,10 +2313,6 @@ function App() {
               {/* Right Multi-User Video Column */}
               <div className={`video-column ${mobileTab !== 'video' ? 'mobile-hidden' : ''}`}>
                 <div className="video-action-bar">
-                  <button className="add-user-btn" onClick={() => setShowInviteModal(true)}>
-                    📞 Add to Call
-                  </button>
-
                   <div className="call-controls-group">
                     {/* Camera Toggle Button */}
                     <button
@@ -1985,7 +2371,7 @@ function App() {
                     <div className="empty-friends-card">
                       <p>✨ <b>No friends here yet!</b></p>
                       <p style={{ fontSize: '0.82rem' }}>
-                        Share the hub code at the top or click <b>"Add to Call"</b> to ring a friend.
+                        Share the hub code at the top so friends can join.
                       </p>
                     </div>
                   )}
