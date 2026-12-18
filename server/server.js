@@ -4,15 +4,23 @@ import { Server } from 'socket.io';
 import cors from 'cors';
 
 const app = express();
-app.use(cors());
+const ALLOWED_ORIGIN = process.env.CLIENT_ORIGIN
+  ? process.env.CLIENT_ORIGIN.split(',').map((o) => o.trim()).filter(Boolean)
+  : '*';
+
+app.use(cors({ origin: ALLOWED_ORIGIN }));
 
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
 
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', service: 'connecthub-signaling' });
+});
+
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: {
-    origin: '*',
+    origin: ALLOWED_ORIGIN,
     methods: ['GET', 'POST'],
   },
   maxHttpBufferSize: 1e8,
@@ -33,15 +41,18 @@ io.on('connection', (socket) => {
 
   // 2. Join a room
   socket.on('join-room', ({ roomId, username }) => {
-    socket.join(roomId);
+    const normalizedRoom = (roomId || '').trim().toUpperCase();
+    if (!normalizedRoom) return;
+
+    socket.join(normalizedRoom);
     socket.data.username = username || 'Friend';
-    socket.data.roomId = roomId;
+    socket.data.roomId = normalizedRoom;
 
     if (onlineUsers[socket.id]) {
-      onlineUsers[socket.id].currentRoom = roomId;
+      onlineUsers[socket.id].currentRoom = normalizedRoom;
     }
 
-    const clients = Array.from(io.sockets.adapter.rooms.get(roomId) || []);
+    const clients = Array.from(io.sockets.adapter.rooms.get(normalizedRoom) || []);
     const existingInRoom = clients
       .filter((id) => id !== socket.id)
       .map((id) => ({
@@ -51,7 +62,7 @@ io.on('connection', (socket) => {
 
     socket.emit('all-users', existingInRoom);
 
-    socket.to(roomId).emit('user-joined', {
+    socket.to(normalizedRoom).emit('user-joined', {
       socketId: socket.id,
       username: socket.data.username,
     });
@@ -59,6 +70,7 @@ io.on('connection', (socket) => {
 
   // 3. Direct Friend Invite / Ring
   socket.on('direct-invite', ({ targetUsername, fromUser, roomId }) => {
+    const normalizedRoom = (roomId || '').trim().toUpperCase();
     const targetEntry = Object.entries(onlineUsers).find(
       ([id, u]) => u.username.toLowerCase() === targetUsername.toLowerCase().trim() && id !== socket.id
     );
@@ -68,7 +80,7 @@ io.on('connection', (socket) => {
       io.to(targetSocketId).emit('incoming-call-invite', {
         callerSocketId: socket.id,
         fromUser,
-        roomId,
+        roomId: normalizedRoom,
       });
       socket.emit('invite-status', { success: true, message: `Calling ${targetUsername}... 🌸` });
     } else {
@@ -87,7 +99,9 @@ io.on('connection', (socket) => {
 
   // 5. Chat messages
   socket.on('send-message', ({ roomId, message }) => {
-    socket.to(roomId).emit('receive-message', message);
+    const normalizedRoom = (roomId || socket.data.roomId || '').trim().toUpperCase();
+    if (!normalizedRoom) return;
+    socket.to(normalizedRoom).emit('receive-message', message);
   });
 
   // 6. WebRTC Signaling Handshake

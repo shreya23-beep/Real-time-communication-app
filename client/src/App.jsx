@@ -1,7 +1,59 @@
 import { useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 
-const SERVER_URL = import.meta.env.VITE_SERVER_URL || 'http://localhost:5000';
+const RAW_SERVER_URL = (import.meta.env.VITE_SERVER_URL || 'http://localhost:5000').trim();
+const SERVER_URL = (
+  /^https?:\/\//i.test(RAW_SERVER_URL) ? RAW_SERVER_URL : `https://${RAW_SERVER_URL}`
+).replace(/\/+$/, '');
+
+const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function generateHubCode() {
+  const bytes = new Uint8Array(6);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 6; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  const chars = Array.from(bytes, (b) => CODE_CHARS[b % CODE_CHARS.length]);
+  return `${chars.slice(0, 3).join('')}-${chars.slice(3, 6).join('')}`;
+}
+
+function normalizeHubCode(raw) {
+  return (raw || '').trim().toUpperCase();
+}
+
+function getShareLink(code) {
+  if (typeof window === 'undefined') return '';
+  return `${window.location.origin}${window.location.pathname}?code=${encodeURIComponent(code)}`;
+}
+
+async function copyToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fallback below
+    }
+  }
+  try {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    const ok = document.execCommand('copy');
+    document.body.removeChild(textarea);
+    return ok;
+  } catch {
+    return false;
+  }
+}
 
 const ICE_SERVERS = {
   iceServers: [
@@ -28,10 +80,34 @@ function RemoteVideo({ stream, name }) {
 }
 
 function App() {
-  const [roomId, setRoomId] = useState('chill-lounge');
+  const [initialUrlCode] = useState(() => {
+    if (typeof window === 'undefined') return '';
+    return normalizeHubCode(new URLSearchParams(window.location.search).get('code'));
+  });
+  const [joinMode, setJoinMode] = useState(() => (initialUrlCode ? 'join' : 'create'));
+  const [createCode, setCreateCode] = useState(() => generateHubCode());
+  const [joinCodeInput, setJoinCodeInput] = useState(() => initialUrlCode);
+  const [roomId, setRoomId] = useState(() => initialUrlCode || '');
   const [username, setUsername] = useState('');
+  const [joinError, setJoinError] = useState('');
+  const [copiedState, setCopiedState] = useState(null);
   const [joined, setJoined] = useState(false);
   const [status, setStatus] = useState('Ready to connect');
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
+  const [isAppInstalled, setIsAppInstalled] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.matchMedia?.('(display-mode: standalone)').matches ||
+      window.navigator?.standalone === true
+    );
+  });
+  const [isIosDevice] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return /iPad|iPhone|iPod/.test(window.navigator.userAgent) && !window.MSStream;
+  });
+  const [showIosInstallTip, setShowIosInstallTip] = useState(false);
+  const copyTimerRef = useRef(null);
+  const feedbackTimerRef = useRef(null);
 
   // Direct Calling & Decline State
   const [showInviteModal, setShowInviteModal] = useState(false);
@@ -66,7 +142,9 @@ function App() {
   }, [joined, isScreenSharing]);
 
   useEffect(() => {
-    const socket = io(SERVER_URL);
+    const socket = io(SERVER_URL, {
+      transports: ['websocket', 'polling'],
+    });
     socketRef.current = socket;
 
     socket.on('connect', () => {
@@ -174,6 +252,105 @@ function App() {
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+    };
+
+    const handleAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsAppInstalled(true);
+      setShowIosInstallTip(false);
+      setFeedbackNotice('🎉 ConnectHub installed! Launch it anytime from your device.');
+      if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      feedbackTimerRef.current = setTimeout(() => setFeedbackNotice(''), 4500);
+    };
+
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
+
+  const handleInstallApp = async () => {
+    if (deferredInstallPrompt) {
+      deferredInstallPrompt.prompt();
+      const choice = await deferredInstallPrompt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        setDeferredInstallPrompt(null);
+      }
+      return;
+    }
+    if (isIosDevice && !isAppInstalled) {
+      setShowIosInstallTip(true);
+    }
+  };
+
+  const showFeedback = (message, duration = 3500) => {
+    setFeedbackNotice(message);
+    if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+    feedbackTimerRef.current = setTimeout(() => setFeedbackNotice(''), duration);
+  };
+
+  const triggerCopiedBadge = (kind) => {
+    setCopiedState(kind);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => setCopiedState(null), 2000);
+  };
+
+  const handleCopyCode = async (codeToCopy = roomId) => {
+    const normalized = normalizeHubCode(codeToCopy);
+    if (!normalized) return;
+    const ok = await copyToClipboard(normalized);
+    if (ok) {
+      triggerCopiedBadge('code');
+      showFeedback(`📋 Hub code ${normalized} copied! Share it with friends.`);
+    } else {
+      showFeedback(`Copy failed — please copy manually: ${normalized}`);
+    }
+  };
+
+  const handleCopyShareLink = async (codeToCopy = roomId) => {
+    const normalized = normalizeHubCode(codeToCopy);
+    if (!normalized) return;
+    const link = getShareLink(normalized);
+    const ok = await copyToClipboard(link);
+    if (ok) {
+      triggerCopiedBadge('link');
+      showFeedback(`🔗 Invite link for ${normalized} copied!`);
+    } else {
+      showFeedback(`Copy failed — share this code: ${normalized}`);
+    }
+  };
+
+  const handleRegenerateCode = () => {
+    setCreateCode(generateHubCode());
+    setCopiedState(null);
+    setJoinError('');
+  };
+
+  const handleSwitchJoinMode = (mode) => {
+    setJoinMode(mode);
+    setJoinError('');
+    setCopiedState(null);
+  };
+
+  const syncUrlWithCode = (code) => {
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      window.history.replaceState({}, '', getShareLink(code));
+    }
+  };
+
   const createPeerConnection = (targetSocketId, targetName) => {
     const pc = new RTCPeerConnection(ICE_SERVERS);
 
@@ -223,15 +400,28 @@ function App() {
     }
   };
 
-  const handleJoin = async () => {
-    if (!username.trim() || !roomId.trim()) {
-      alert('Please enter your name and a room ID');
+  const handleJoin = async (e) => {
+    if (e) e.preventDefault();
+    const cleanName = username.trim();
+    const targetCode = normalizeHubCode(joinMode === 'create' ? createCode : joinCodeInput);
+
+    if (!cleanName) {
+      setJoinError('Please enter your name.');
+      return;
+    }
+    if (!targetCode) {
+      setJoinError('Please enter a hub code to join.');
       return;
     }
 
+    setJoinError('');
+    setUsername(cleanName);
+    setRoomId(targetCode);
+    syncUrlWithCode(targetCode);
+
     await initMediaWithCameraOff();
-    socketRef.current.emit('register-user', username);
-    socketRef.current.emit('join-room', { roomId, username });
+    socketRef.current.emit('register-user', cleanName);
+    socketRef.current.emit('join-room', { roomId: targetCode, username: cleanName });
     setJoined(true);
   };
 
@@ -248,8 +438,9 @@ function App() {
   };
 
   const handleAcceptIncomingCall = async () => {
-    const targetRoom = incomingCall.roomId;
+    const targetRoom = normalizeHubCode(incomingCall.roomId);
     setRoomId(targetRoom);
+    syncUrlWithCode(targetRoom);
     setIncomingCall(null);
 
     if (!localStreamRef.current) {
@@ -886,7 +1077,7 @@ function App() {
 
         .empty-friends-card {
           grid-column: 1 / -1;
-          background: rgba(255, 255, 255, 0.6);
+          background: rgba(255, 255, 255, 0.72);
           border: 2px dashed rgba(244, 114, 182, 0.35);
           border-radius: 16px;
           padding: 24px;
@@ -894,9 +1085,280 @@ function App() {
           display: flex;
           flex-direction: column;
           align-items: center;
-          gap: 8px;
+          gap: 10px;
           color: #8b7999;
           font-size: 0.88rem;
+        }
+
+        .nav-actions {
+          display: flex;
+          align-items: center;
+          gap: 10px;
+          flex-wrap: wrap;
+        }
+
+        .nav-code-pill {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          background: #fdf2f8;
+          border: 1.5px solid rgba(236, 72, 153, 0.28);
+          padding: 4px 6px 4px 12px;
+          border-radius: 9999px;
+          font-size: 0.82rem;
+          color: #6b21a8;
+        }
+
+        .nav-code-value {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-weight: 700;
+          letter-spacing: 0.08em;
+          color: #db2777;
+        }
+
+        .code-mini-btn {
+          border: 1px solid rgba(236, 72, 153, 0.25);
+          background: #ffffff;
+          color: #a21caf;
+          padding: 4px 10px;
+          border-radius: 9999px;
+          font-size: 0.75rem;
+          font-weight: 700;
+          cursor: pointer;
+          transition: all 0.15s ease;
+          font-family: inherit;
+        }
+
+        .code-mini-btn:hover {
+          background: #fce7f3;
+          border-color: #f472b6;
+        }
+
+        .code-mini-btn.copied {
+          background: #ecfdf5;
+          color: #059669;
+          border-color: #6ee7b7;
+        }
+
+        .join-mode-tabs {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+          gap: 6px;
+          background: #faf5ff;
+          padding: 5px;
+          border-radius: 14px;
+          border: 1.5px solid #f3e8ff;
+        }
+
+        .join-mode-tab {
+          border: none;
+          background: transparent;
+          color: #6b5b7b;
+          padding: 9px 10px;
+          border-radius: 10px;
+          font-size: 0.85rem;
+          font-weight: 600;
+          cursor: pointer;
+          transition: all 0.18s ease;
+          font-family: inherit;
+        }
+
+        .join-mode-tab.active {
+          background: linear-gradient(135deg, #f472b6 0%, #c084fc 100%);
+          color: #ffffff;
+          box-shadow: 0 4px 12px rgba(244, 114, 182, 0.3);
+        }
+
+        .invite-pill-banner {
+          background: #fdf2f8;
+          border: 1.5px solid #fbcfe8;
+          color: #be185d;
+          padding: 8px 12px;
+          border-radius: 12px;
+          font-size: 0.82rem;
+          font-weight: 600;
+        }
+
+        .hub-code-section {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          text-align: left;
+        }
+
+        .hub-code-label {
+          font-size: 0.78rem;
+          font-weight: 600;
+          color: #7c3aed;
+          padding-left: 4px;
+        }
+
+        .hub-code-box {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          background: #fdf2f8;
+          border: 1.5px dashed #f472b6;
+          border-radius: 14px;
+          padding: 10px 12px;
+        }
+
+        .hub-code-text {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 1.15rem;
+          font-weight: 700;
+          letter-spacing: 0.1em;
+          color: #db2777;
+        }
+
+        .hub-code-actions {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+
+        .code-input {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          letter-spacing: 0.1em;
+          text-transform: uppercase;
+          font-weight: 700;
+          text-align: center;
+        }
+
+        .subtle-link-btn {
+          align-self: center;
+          border: none;
+          background: transparent;
+          color: #9333ea;
+          font-size: 0.8rem;
+          font-weight: 600;
+          cursor: pointer;
+          text-decoration: underline;
+          text-underline-offset: 2px;
+          font-family: inherit;
+        }
+
+        .join-error-text {
+          color: #dc2626;
+          font-size: 0.82rem;
+          font-weight: 600;
+          margin-top: -6px;
+        }
+
+        .empty-code-display {
+          font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+          font-size: 1.35rem;
+          font-weight: 700;
+          letter-spacing: 0.14em;
+          color: #db2777;
+          background: #fdf2f8;
+          border: 1.5px dashed #f472b6;
+          padding: 8px 18px;
+          border-radius: 14px;
+        }
+
+        .share-btn-row {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+
+        .share-action-btn {
+          border: 1.5px solid #f472b6;
+          background: #ffffff;
+          color: #db2777;
+          padding: 7px 14px;
+          border-radius: 12px;
+          font-size: 0.8rem;
+          font-weight: 700;
+          cursor: pointer;
+          font-family: inherit;
+          transition: all 0.15s ease;
+        }
+
+        .share-action-btn:hover {
+          background: #fdf2f8;
+        }
+
+        .share-action-btn.primary {
+          background: linear-gradient(135deg, #f472b6 0%, #c084fc 100%);
+          color: #ffffff;
+          border-color: transparent;
+        }
+
+        .share-action-btn.copied {
+          background: #ecfdf5;
+          color: #059669;
+          border-color: #6ee7b7;
+        }
+
+        .modal-share-box {
+          background: #faf5ff;
+          border: 1.5px dashed #d8b4fe;
+          border-radius: 16px;
+          padding: 12px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+          align-items: center;
+        }
+
+        .modal-divider {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          font-size: 0.75rem;
+          color: #94a3b8;
+          font-weight: 600;
+          text-transform: uppercase;
+          letter-spacing: 0.05em;
+        }
+
+        .modal-divider::before,
+        .modal-divider::after {
+          content: '';
+          flex: 1;
+          height: 1px;
+          background: #e2e8f0;
+        }
+
+        .install-app-btn {
+          background: linear-gradient(135deg, #ec4899 0%, #a855f7 100%);
+          color: #ffffff;
+          border: none;
+          padding: 6px 14px;
+          border-radius: 9999px;
+          font-size: 0.78rem;
+          font-weight: 700;
+          cursor: pointer;
+          box-shadow: 0 4px 12px rgba(236, 72, 153, 0.28);
+          font-family: inherit;
+          transition: transform 0.15s ease, opacity 0.15s ease;
+        }
+
+        .install-app-btn:hover {
+          transform: translateY(-1px);
+          opacity: 0.95;
+        }
+
+        @media (max-width: 720px) {
+          .aesthetic-nav {
+            padding: 10px 14px;
+            flex-wrap: wrap;
+            gap: 8px;
+          }
+          .join-wrapper {
+            width: calc(100vw - 28px);
+            max-width: 390px;
+            padding: 26px 20px;
+          }
+          .workspace-grid {
+            flex-direction: column;
+            overflow-y: auto;
+          }
         }
       `}</style>
 
@@ -919,8 +1381,33 @@ function App() {
       {showInviteModal && (
         <div className="modal-overlay" onClick={() => setShowInviteModal(false)}>
           <div className="modal-card" onClick={(e) => e.stopPropagation()}>
-            <h4>📞 Ring a Friend</h4>
-            <p style={{ fontSize: '0.85rem', color: '#64748b' }}>
+            <h4>🔗 Invite Friends</h4>
+            <div className="modal-share-box">
+              <span style={{ fontSize: '0.8rem', color: '#6b21a8', fontWeight: 600 }}>
+                Share this hub code
+              </span>
+              <span className="empty-code-display">{roomId}</span>
+              <div className="share-btn-row">
+                <button
+                  type="button"
+                  className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
+                  onClick={() => handleCopyCode(roomId)}
+                >
+                  {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
+                </button>
+                <button
+                  type="button"
+                  className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
+                  onClick={() => handleCopyShareLink(roomId)}
+                >
+                  {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Link'}
+                </button>
+              </div>
+            </div>
+
+            <div className="modal-divider">or ring directly</div>
+
+            <p style={{ fontSize: '0.82rem', color: '#64748b' }}>
               Enter their username to call them into <b>#{roomId}</b>.
             </p>
             <form onSubmit={handleSendDirectInvite} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
@@ -944,43 +1431,157 @@ function App() {
         </div>
       )}
 
+      {showIosInstallTip && (
+        <div className="modal-overlay" onClick={() => setShowIosInstallTip(false)}>
+          <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+            <h4>📲 Install ConnectHub</h4>
+            <p style={{ fontSize: '0.88rem', color: '#475569', lineHeight: 1.5 }}>
+              In Safari, tap the <b>Share</b> icon, then choose <b>Add to Home Screen</b> to launch ConnectHub like a native app.
+            </p>
+            <button type="button" className="ring-btn" onClick={() => setShowIosInstallTip(false)}>
+              Got it 🌸
+            </button>
+          </div>
+        </div>
+      )}
+
       {feedbackNotice && <div className="feedback-banner">{feedbackNotice}</div>}
 
       <div className="aesthetic-container">
         <header className="aesthetic-nav">
           <h2 className="logo-title">🌸 ConnectHub • Friends Space</h2>
           <div className="nav-actions">
+            {!isAppInstalled && (deferredInstallPrompt || isIosDevice) && (
+              <button type="button" className="install-app-btn" onClick={handleInstallApp}>
+                📲 Install App
+              </button>
+            )}
+            {joined && (
+              <div className="nav-code-pill">
+                <span>
+                  Hub Code: <span className="nav-code-value">{roomId}</span>
+                </span>
+                <button
+                  type="button"
+                  className={`code-mini-btn ${copiedState === 'code' ? 'copied' : ''}`}
+                  onClick={() => handleCopyCode(roomId)}
+                >
+                  {copiedState === 'code' ? '✅ Copied' : '📋 Copy'}
+                </button>
+                <button
+                  type="button"
+                  className={`code-mini-btn ${copiedState === 'link' ? 'copied' : ''}`}
+                  onClick={() => handleCopyShareLink(roomId)}
+                >
+                  {copiedState === 'link' ? '✅ Link' : '🔗 Share Link'}
+                </button>
+              </div>
+            )}
             <span className="aesthetic-badge">{status}</span>
           </div>
         </header>
 
         {!joined ? (
-          <div className="join-wrapper">
+          <form className="join-wrapper" onSubmit={handleJoin}>
             <img
               src="https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=800&q=80"
               alt="Friends Moments"
               className="friends-header-photo"
             />
             <h3>Join Friends Lounge</h3>
-            <p>🌸 Text chat, share media, multi-user video calling & screen share</p>
+            <p>🌸 Create a hub code to share, or join using a friend's code</p>
+
+            <div className="join-mode-tabs" role="tablist" aria-label="Join options">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={joinMode === 'create'}
+                className={`join-mode-tab ${joinMode === 'create' ? 'active' : ''}`}
+                onClick={() => handleSwitchJoinMode('create')}
+              >
+                ✨ Create Hub
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={joinMode === 'join'}
+                className={`join-mode-tab ${joinMode === 'join' ? 'active' : ''}`}
+                onClick={() => handleSwitchJoinMode('join')}
+              >
+                🔑 Join with Code
+              </button>
+            </div>
+
+            {initialUrlCode && joinMode === 'join' && (
+              <div className="invite-pill-banner">
+                💌 You were invited to join hub <b>{initialUrlCode}</b>
+              </div>
+            )}
+
             <input
               type="text"
               className="aesthetic-input"
               placeholder="Your Name (e.g. Shreya)"
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                setUsername(e.target.value);
+                if (joinError) setJoinError('');
+              }}
             />
-            <input
-              type="text"
-              className="aesthetic-input"
-              placeholder="Room Name (e.g. chill-lounge)"
-              value={roomId}
-              onChange={(e) => setRoomId(e.target.value)}
-            />
-            <button className="aesthetic-btn" onClick={handleJoin}>
-              Enter Space 🌺
+
+            {joinMode === 'create' ? (
+              <div className="hub-code-section">
+                <span className="hub-code-label">Share this code with friends</span>
+                <div className="hub-code-box">
+                  <span className="hub-code-text">{createCode}</span>
+                  <div className="hub-code-actions">
+                    <button
+                      type="button"
+                      className="code-mini-btn"
+                      onClick={handleRegenerateCode}
+                      title="Generate a new code"
+                    >
+                      ↻ New
+                    </button>
+                    <button
+                      type="button"
+                      className={`code-mini-btn ${copiedState === 'code' ? 'copied' : ''}`}
+                      onClick={() => handleCopyCode(createCode)}
+                    >
+                      {copiedState === 'code' ? '✅ Copied' : '📋 Copy'}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="subtle-link-btn"
+                  onClick={() => handleCopyShareLink(createCode)}
+                >
+                  {copiedState === 'link' ? '✅ Invite link copied!' : '🔗 Copy invite link instead'}
+                </button>
+              </div>
+            ) : (
+              <div className="hub-code-section">
+                <span className="hub-code-label">Enter the code shared with you</span>
+                <input
+                  type="text"
+                  className="aesthetic-input code-input"
+                  placeholder="Enter code (e.g. K7M-9P2)"
+                  value={joinCodeInput}
+                  onChange={(e) => {
+                    setJoinCodeInput(e.target.value.toUpperCase());
+                    if (joinError) setJoinError('');
+                  }}
+                />
+              </div>
+            )}
+
+            {joinError && <p className="join-error-text">{joinError}</p>}
+
+            <button type="submit" className="aesthetic-btn">
+              {joinMode === 'create' ? 'Create & Enter Hub 🌺' : 'Join Hub 🌺'}
             </button>
-          </div>
+          </form>
         ) : (
           <div className="workspace-grid">
             {/* Left Chat Column */}
@@ -1100,8 +1701,27 @@ function App() {
 
                 {peers.length === 0 && (
                   <div className="empty-friends-card">
-                    <p>✨ <b>No friends here yet!</b></p>
-                    <p>Click <b>"Add to Call"</b> to ring any friend by name</p>
+                    <p>✨ <b>Share this hub code with friends!</b></p>
+                    <span className="empty-code-display">{roomId}</span>
+                    <div className="share-btn-row">
+                      <button
+                        type="button"
+                        className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
+                        onClick={() => handleCopyCode(roomId)}
+                      >
+                        {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
+                      </button>
+                      <button
+                        type="button"
+                        className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
+                        onClick={() => handleCopyShareLink(roomId)}
+                      >
+                        {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Invite Link'}
+                      </button>
+                    </div>
+                    <p style={{ fontSize: '0.8rem' }}>
+                      Friends can enter this code under <b>"Join with Code"</b>, open your invite link, or click <b>"Add to Call"</b> to ring them.
+                    </p>
                   </div>
                 )}
               </div>
