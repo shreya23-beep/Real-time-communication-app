@@ -118,6 +118,20 @@ function App() {
   // Chat State
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
+  const [mobileTab, setMobileTab] = useState('chat');
+  const [unreadCount, setUnreadCount] = useState(0);
+  const mobileTabRef = useRef('chat');
+
+  useEffect(() => {
+    mobileTabRef.current = mobileTab;
+  }, [mobileTab]);
+
+  const handleSelectMobileTab = (tab) => {
+    setMobileTab(tab);
+    if (tab === 'chat') {
+      setUnreadCount(0);
+    }
+  };
 
   // Starts with Camera OFF by default
   const [isVideoEnabled, setIsVideoEnabled] = useState(false);
@@ -157,6 +171,9 @@ function App() {
 
     socket.on('receive-message', (incomingMsg) => {
       setMessages((prev) => [...prev, incomingMsg]);
+      if (mobileTabRef.current !== 'chat') {
+        setUnreadCount((count) => count + 1);
+      }
     });
 
     // Incoming Call Invite
@@ -609,8 +626,10 @@ function App() {
           display: flex;
           flex-direction: column;
           height: 100vh;
+          height: 100dvh;
           position: relative;
           z-index: 1;
+          overflow: hidden;
         }
 
         .aesthetic-nav {
@@ -816,13 +835,15 @@ function App() {
         .workspace-grid {
           display: flex;
           flex: 1;
-          height: calc(100vh - 68px);
+          min-height: 0;
           padding: 14px 20px;
           gap: 16px;
         }
 
         .chat-column {
           flex: 1.1;
+          min-height: 0;
+          min-width: 0;
           background: rgba(255, 255, 255, 0.88);
           backdrop-filter: blur(20px);
           border: 2px solid rgba(255, 255, 255, 0.9);
@@ -850,11 +871,13 @@ function App() {
 
         .chat-feed {
           flex: 1;
+          min-height: 0;
           overflow-y: auto;
           padding: 18px;
           display: flex;
           flex-direction: column;
           gap: 12px;
+          -webkit-overflow-scrolling: touch;
         }
 
         .chat-bubble {
@@ -864,6 +887,8 @@ function App() {
           display: flex;
           flex-direction: column;
           font-size: 0.92rem;
+          word-break: break-word;
+          overflow-wrap: anywhere;
           box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
         }
 
@@ -898,7 +923,7 @@ function App() {
         }
 
         .media-attachment {
-          max-width: 230px;
+          max-width: min(230px, 100%);
           border-radius: 12px;
           margin: 6px 0;
         }
@@ -910,21 +935,28 @@ function App() {
           background: #ffffff;
           padding: 12px 18px;
           border-top: 1.5px solid rgba(244, 114, 182, 0.15);
+          flex-shrink: 0;
         }
 
         .chat-composer input[type="text"] {
           flex: 1;
+          min-width: 0;
           padding: 11px 16px;
           background: #faf5ff;
           border: 1.5px solid #f3e8ff;
           border-radius: 16px;
           color: #4a3b5c;
           outline: none;
+          font-family: inherit;
         }
 
         .attach-btn {
           font-size: 1.3rem;
           cursor: pointer;
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
         }
 
         .send-pill-btn {
@@ -935,10 +967,15 @@ function App() {
           border-radius: 14px;
           font-weight: 700;
           cursor: pointer;
+          flex-shrink: 0;
+          white-space: nowrap;
+          font-family: inherit;
         }
 
         .video-column {
           flex: 1.25;
+          min-height: 0;
+          min-width: 0;
           display: flex;
           flex-direction: column;
           background: rgba(255, 255, 255, 0.88);
@@ -946,6 +983,7 @@ function App() {
           border: 2px solid rgba(255, 255, 255, 0.9);
           border-radius: 24px;
           padding: 16px;
+          overflow: hidden;
           box-shadow: 0 12px 30px rgba(244, 114, 182, 0.1);
         }
 
@@ -1004,8 +1042,10 @@ function App() {
           grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
           gap: 12px;
           flex: 1;
+          min-height: 0;
           align-content: start;
           overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
         }
 
         .mini-video-card {
@@ -1344,20 +1384,219 @@ function App() {
           opacity: 0.95;
         }
 
-        @media (max-width: 720px) {
+        .mobile-view-tabs {
+          display: none;
+        }
+
+        .tab-count-pill {
+          background: rgba(255, 255, 255, 0.92);
+          color: #db2777;
+          font-size: 0.7rem;
+          font-weight: 700;
+          padding: 1px 7px;
+          border-radius: 9999px;
+          line-height: 1.4;
+        }
+
+        .mobile-tab-btn.active .tab-count-pill {
+          background: #ffffff;
+          color: #c026d3;
+        }
+
+        .tab-unread-pill {
+          background: #ef4444;
+          color: #ffffff;
+          font-size: 0.7rem;
+          font-weight: 700;
+          padding: 1px 7px;
+          border-radius: 9999px;
+          line-height: 1.4;
+        }
+
+        @media (max-width: 768px) {
           .aesthetic-nav {
-            padding: 10px 14px;
+            padding: 10px 12px;
             flex-wrap: wrap;
             gap: 8px;
+          }
+          .logo-title {
+            font-size: 1.05rem;
+            white-space: nowrap;
+          }
+          .nav-actions {
+            width: 100%;
+            gap: 6px;
+            justify-content: space-between;
+          }
+          .nav-code-pill {
+            width: 100%;
+            justify-content: space-between;
+            padding: 4px 6px 4px 10px;
+            font-size: 0.76rem;
+            order: 2;
+            gap: 6px;
+          }
+          .nav-code-pill .code-mini-btn {
+            padding: 4px 8px;
+            font-size: 0.72rem;
+            white-space: nowrap;
+          }
+          .aesthetic-badge {
+            padding: 4px 10px;
+            font-size: 0.72rem;
+            white-space: nowrap;
+            order: 1;
+          }
+          .install-app-btn {
+            padding: 4px 10px;
+            font-size: 0.72rem;
+            white-space: nowrap;
+            order: 1;
           }
           .join-wrapper {
             width: calc(100vw - 28px);
             max-width: 390px;
-            padding: 26px 20px;
+            max-height: calc(100dvh - 108px);
+            overflow-y: auto;
+            padding: 24px 18px;
+          }
+          .aesthetic-input,
+          .modal-card input,
+          .chat-composer input[type="text"] {
+            font-size: 16px;
+          }
+          .incoming-call-toast {
+            width: calc(100vw - 24px);
+            max-width: 420px;
+            flex-wrap: wrap;
+            justify-content: center;
+            text-align: center;
+            padding: 12px 14px;
+            gap: 10px;
+          }
+          .feedback-banner {
+            left: 14px;
+            right: 14px;
+            bottom: 76px;
+            text-align: center;
+            font-size: 0.82rem;
+          }
+          .mobile-view-tabs {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin: 8px 10px 0;
+            padding: 5px;
+            background: rgba(255, 255, 255, 0.9);
+            border: 1.5px solid rgba(244, 114, 182, 0.25);
+            border-radius: 16px;
+            flex-shrink: 0;
+            box-shadow: 0 4px 14px rgba(244, 114, 182, 0.08);
+          }
+          .mobile-tab-btn {
+            border: none;
+            background: transparent;
+            color: #6b5b7b;
+            padding: 9px 10px;
+            border-radius: 12px;
+            font-size: 0.88rem;
+            font-weight: 700;
+            font-family: inherit;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: all 0.18s ease;
+          }
+          .mobile-tab-btn.active {
+            background: linear-gradient(135deg, #f472b6 0%, #c084fc 100%);
+            color: #ffffff;
+            box-shadow: 0 4px 12px rgba(244, 114, 182, 0.3);
           }
           .workspace-grid {
             flex-direction: column;
-            overflow-y: auto;
+            padding: 8px 10px 10px;
+            gap: 0;
+          }
+          .chat-column,
+          .video-column {
+            flex: 1;
+            min-height: 0;
+            width: 100%;
+            border-radius: 20px;
+          }
+          .mobile-hidden {
+            display: none !important;
+          }
+          .chat-top-header {
+            padding: 10px 14px;
+            gap: 6px;
+            flex-wrap: wrap;
+          }
+          .chat-top-header h4 {
+            font-size: 0.92rem;
+          }
+          .chat-feed {
+            padding: 12px;
+            gap: 10px;
+          }
+          .chat-bubble {
+            max-width: 85%;
+            padding: 9px 13px;
+            font-size: 0.9rem;
+          }
+          .chat-composer {
+            padding: 10px 10px max(10px, env(safe-area-inset-bottom));
+            gap: 8px;
+          }
+          .chat-composer input[type="text"] {
+            padding: 10px 12px;
+          }
+          .send-pill-btn {
+            padding: 10px 14px;
+            font-size: 0.85rem;
+          }
+          .video-column {
+            padding: 12px;
+          }
+          .video-action-bar {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 8px;
+            margin-bottom: 10px;
+          }
+          .add-user-btn {
+            justify-content: center;
+            width: 100%;
+            white-space: nowrap;
+          }
+          .call-controls-group {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 6px;
+            width: 100%;
+          }
+          .ctrl-btn {
+            justify-content: center;
+            white-space: nowrap;
+            padding: 9px 6px;
+            font-size: 0.74rem;
+            gap: 4px;
+          }
+          .multi-video-grid {
+            grid-template-columns: 1fr;
+          }
+          .mini-video-card {
+            height: 210px;
+          }
+          .empty-friends-card {
+            padding: 16px 14px;
+            gap: 8px;
+          }
+          .empty-code-display {
+            font-size: 1.15rem;
+            padding: 6px 14px;
           }
         }
       `}</style>
@@ -1583,150 +1822,194 @@ function App() {
             </button>
           </form>
         ) : (
-          <div className="workspace-grid">
-            {/* Left Chat Column */}
-            <div className="chat-column">
-              <div className="chat-top-header">
-                <h4>💬 #{roomId}</h4>
-                <span style={{ fontSize: '0.85rem', color: '#a855f7', fontWeight: 600 }}>
-                  Logged in as: <b>{username}</b>
-                </span>
-              </div>
-
-              <div className="chat-feed">
-                {messages.map((m) => {
-                  const isMine = m.sender === username;
-                  return (
-                    <div
-                      key={m.id}
-                      className={`chat-bubble ${isMine ? 'mine' : 'theirs'}`}
-                    >
-                      <span className="msg-author">{m.sender}</span>
-                      {m.type === 'text' && <p>{m.content}</p>}
-                      {m.type === 'image' && (
-                        <img src={m.content} alt={m.fileName} className="media-attachment" />
-                      )}
-                      {m.type === 'video' && (
-                        <video src={m.content} controls className="media-attachment" />
-                      )}
-                      <span className="msg-time">{m.timestamp}</span>
-                    </div>
-                  );
-                })}
-                <div ref={chatBottomRef} />
-              </div>
-
-              <form onSubmit={handleSendMessage} className="chat-composer">
-                <label className="attach-btn" title="Send picture or video">
-                  📎
-                  <input
-                    type="file"
-                    accept="image/*,video/*"
-                    onChange={handleFileUpload}
-                    style={{ display: 'none' }}
-                  />
-                </label>
-                <input
-                  type="text"
-                  placeholder="Share a thought with the group..."
-                  value={inputText}
-                  onChange={(e) => setInputText(e.target.value)}
-                />
-                <button type="submit" className="send-pill-btn">
-                  Send 🌸
-                </button>
-              </form>
+          <>
+            <div className="mobile-view-tabs" role="tablist" aria-label="Workspace sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === 'chat'}
+                className={`mobile-tab-btn ${mobileTab === 'chat' ? 'active' : ''}`}
+                onClick={() => handleSelectMobileTab('chat')}
+              >
+                💬 Chat
+                {unreadCount > 0 && <span className="tab-unread-pill">{unreadCount}</span>}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === 'video'}
+                className={`mobile-tab-btn ${mobileTab === 'video' ? 'active' : ''}`}
+                onClick={() => handleSelectMobileTab('video')}
+              >
+                📹 Video
+                <span className="tab-count-pill">{peers.length + 1}</span>
+              </button>
             </div>
 
-            {/* Right Multi-User Video Column */}
-            <div className="video-column">
-              <div className="video-action-bar">
-                <button className="add-user-btn" onClick={() => setShowInviteModal(true)}>
-                  📞 Add to Call
-                </button>
-
-                <div className="call-controls-group">
-                  {/* Camera Toggle Button */}
-                  <button
-                    className={`ctrl-btn cam-btn ${isVideoEnabled ? 'on' : ''}`}
-                    onClick={handleToggleCamera}
-                    title={isVideoEnabled ? 'Turn off camera' : 'Turn on camera'}
-                  >
-                    {isVideoEnabled ? '📹 Camera On' : '🚫 Cam Off'}
-                  </button>
-
-                  <button
-                    className={`ctrl-btn mic-btn ${!isAudioEnabled ? 'off' : ''}`}
-                    onClick={handleToggleMic}
-                    title={isAudioEnabled ? 'Mute microphone' : 'Unmute microphone'}
-                  >
-                    {isAudioEnabled ? '🎙️ Mic On' : '🔇 Muted'}
-                  </button>
-
-                  <button
-                    className={`ctrl-btn screen-btn ${isScreenSharing ? 'active' : ''}`}
-                    onClick={handleToggleScreenShare}
-                  >
-                    {isScreenSharing ? '🛑 Stop Share' : '🖥️ Screen Share'}
-                  </button>
+            <div className="workspace-grid">
+              {/* Left Chat Column */}
+              <div className={`chat-column ${mobileTab !== 'chat' ? 'mobile-hidden' : ''}`}>
+                <div className="chat-top-header">
+                  <h4>💬 #{roomId}</h4>
+                  <span style={{ fontSize: '0.82rem', color: '#a855f7', fontWeight: 600 }}>
+                    You: <b>{username}</b>
+                  </span>
                 </div>
+
+                <div className="chat-feed">
+                  {messages.length === 0 && (
+                    <div
+                      style={{
+                        margin: 'auto',
+                        textAlign: 'center',
+                        color: '#9b87b0',
+                        fontSize: '0.88rem',
+                        padding: '20px',
+                      }}
+                    >
+                      <p style={{ fontSize: '1.3rem', marginBottom: '6px' }}>💬</p>
+                      <p>
+                        No messages yet in <b>#{roomId}</b>.
+                      </p>
+                      <p style={{ fontSize: '0.8rem', marginTop: '4px' }}>
+                        Say hi or share a photo/video below!
+                      </p>
+                    </div>
+                  )}
+                  {messages.map((m) => {
+                    const isMine = m.sender === username;
+                    return (
+                      <div
+                        key={m.id}
+                        className={`chat-bubble ${isMine ? 'mine' : 'theirs'}`}
+                      >
+                        <span className="msg-author">{m.sender}</span>
+                        {m.type === 'text' && <p>{m.content}</p>}
+                        {m.type === 'image' && (
+                          <img src={m.content} alt={m.fileName} className="media-attachment" />
+                        )}
+                        {m.type === 'video' && (
+                          <video src={m.content} controls className="media-attachment" />
+                        )}
+                        <span className="msg-time">{m.timestamp}</span>
+                      </div>
+                    );
+                  })}
+                  <div ref={chatBottomRef} />
+                </div>
+
+                <form onSubmit={handleSendMessage} className="chat-composer">
+                  <label className="attach-btn" title="Send picture or video">
+                    📎
+                    <input
+                      type="file"
+                      accept="image/*,video/*"
+                      onChange={handleFileUpload}
+                      style={{ display: 'none' }}
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Type a message..."
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                  />
+                  <button type="submit" className="send-pill-btn">
+                    Send 🌸
+                  </button>
+                </form>
               </div>
 
-              <div className="multi-video-grid">
-                <div className="mini-video-card">
-                  <span className="mini-participant-tag">
-                    {isScreenSharing ? '🖥️ Your Shared Screen' : `You (${username}) 🌸`}
-                  </span>
+              {/* Right Multi-User Video Column */}
+              <div className={`video-column ${mobileTab !== 'video' ? 'mobile-hidden' : ''}`}>
+                <div className="video-action-bar">
+                  <button className="add-user-btn" onClick={() => setShowInviteModal(true)}>
+                    📞 Add to Call
+                  </button>
 
-                  <video
-                    ref={localVideoRef}
-                    autoPlay
-                    playsInline
-                    muted
-                    className={isScreenSharing ? 'natural-stream' : 'mirror-stream'}
-                    style={{ display: isVideoEnabled || isScreenSharing ? 'block' : 'none' }}
-                  />
+                  <div className="call-controls-group">
+                    {/* Camera Toggle Button */}
+                    <button
+                      className={`ctrl-btn cam-btn ${isVideoEnabled ? 'on' : ''}`}
+                      onClick={handleToggleCamera}
+                      title={isVideoEnabled ? 'Turn off camera' : 'Turn on camera'}
+                    >
+                      {isVideoEnabled ? '📹 Cam On' : '🚫 Cam Off'}
+                    </button>
 
-                  {!isVideoEnabled && !isScreenSharing && (
-                    <div className="cam-off-overlay">
-                      <div className="cam-off-avatar">{username.slice(0, 1).toUpperCase()}</div>
-                      <span style={{ fontSize: '0.8rem', opacity: 0.85 }}>Camera Paused</span>
+                    <button
+                      className={`ctrl-btn mic-btn ${!isAudioEnabled ? 'off' : ''}`}
+                      onClick={handleToggleMic}
+                      title={isAudioEnabled ? 'Mute microphone' : 'Unmute microphone'}
+                    >
+                      {isAudioEnabled ? '🎙️ Mic On' : '🔇 Muted'}
+                    </button>
+
+                    <button
+                      className={`ctrl-btn screen-btn ${isScreenSharing ? 'active' : ''}`}
+                      onClick={handleToggleScreenShare}
+                    >
+                      {isScreenSharing ? '🛑 Stop' : '🖥️ Share'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="multi-video-grid">
+                  <div className="mini-video-card">
+                    <span className="mini-participant-tag">
+                      {isScreenSharing ? '🖥️ Your Shared Screen' : `You (${username}) 🌸`}
+                    </span>
+
+                    <video
+                      ref={localVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={isScreenSharing ? 'natural-stream' : 'mirror-stream'}
+                      style={{ display: isVideoEnabled || isScreenSharing ? 'block' : 'none' }}
+                    />
+
+                    {!isVideoEnabled && !isScreenSharing && (
+                      <div className="cam-off-overlay">
+                        <div className="cam-off-avatar">{username.slice(0, 1).toUpperCase()}</div>
+                        <span style={{ fontSize: '0.8rem', opacity: 0.85 }}>Camera Paused</span>
+                      </div>
+                    )}
+                  </div>
+
+                  {peers.map((peer) => (
+                    <RemoteVideo key={peer.peerId} stream={peer.stream} name={peer.name} />
+                  ))}
+
+                  {peers.length === 0 && (
+                    <div className="empty-friends-card">
+                      <p>✨ <b>Share this hub code with friends!</b></p>
+                      <span className="empty-code-display">{roomId}</span>
+                      <div className="share-btn-row">
+                        <button
+                          type="button"
+                          className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
+                          onClick={() => handleCopyCode(roomId)}
+                        >
+                          {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
+                        </button>
+                        <button
+                          type="button"
+                          className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
+                          onClick={() => handleCopyShareLink(roomId)}
+                        >
+                          {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Invite Link'}
+                        </button>
+                      </div>
+                      <p style={{ fontSize: '0.8rem' }}>
+                        Friends can enter this code under <b>"Join with Code"</b>, open your invite link, or click <b>"Add to Call"</b> to ring them.
+                      </p>
                     </div>
                   )}
                 </div>
-
-                {peers.map((peer) => (
-                  <RemoteVideo key={peer.peerId} stream={peer.stream} name={peer.name} />
-                ))}
-
-                {peers.length === 0 && (
-                  <div className="empty-friends-card">
-                    <p>✨ <b>Share this hub code with friends!</b></p>
-                    <span className="empty-code-display">{roomId}</span>
-                    <div className="share-btn-row">
-                      <button
-                        type="button"
-                        className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
-                        onClick={() => handleCopyCode(roomId)}
-                      >
-                        {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
-                      </button>
-                      <button
-                        type="button"
-                        className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
-                        onClick={() => handleCopyShareLink(roomId)}
-                      >
-                        {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Invite Link'}
-                      </button>
-                    </div>
-                    <p style={{ fontSize: '0.8rem' }}>
-                      Friends can enter this code under <b>"Join with Code"</b>, open your invite link, or click <b>"Add to Call"</b> to ring them.
-                    </p>
-                  </div>
-                )}
               </div>
             </div>
-          </div>
+          </>
         )}
       </div>
     </>
