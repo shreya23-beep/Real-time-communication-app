@@ -1983,26 +1983,9 @@ function App() {
 
                   {peers.length === 0 && (
                     <div className="empty-friends-card">
-                      <p>✨ <b>Share this hub code with friends!</b></p>
-                      <span className="empty-code-display">{roomId}</span>
-                      <div className="share-btn-row">
-                        <button
-                          type="button"
-                          className={`share-action-btn primary ${copiedState === 'code' ? 'copied' : ''}`}
-                          onClick={() => handleCopyCode(roomId)}
-                        >
-                          {copiedState === 'code' ? '✅ Copied Code' : '📋 Copy Code'}
-                        </button>
-                        <button
-                          type="button"
-                          className={`share-action-btn ${copiedState === 'link' ? 'copied' : ''}`}
-                          onClick={() => handleCopyShareLink(roomId)}
-                        >
-                          {copiedState === 'link' ? '✅ Copied Link' : '🔗 Copy Invite Link'}
-                        </button>
-                      </div>
-                      <p style={{ fontSize: '0.8rem' }}>
-                        Friends can enter this code under <b>"Join with Code"</b>, open your invite link, or click <b>"Add to Call"</b> to ring them.
+                      <p>✨ <b>No friends here yet!</b></p>
+                      <p style={{ fontSize: '0.82rem' }}>
+                        Share the hub code at the top or click <b>"Add to Call"</b> to ring a friend.
                       </p>
                     </div>
                   )}
